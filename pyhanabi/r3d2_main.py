@@ -89,6 +89,19 @@ def parse_args():
     parser.add_argument("--num_hint", type=int, default=8)
     parser.add_argument("--bomb", type=int, default=0)
 
+    # reward shaping — pace & efficiency
+    parser.add_argument(
+        "--pace_lambda", type=float, default=0.0,
+        help="Weight for pace shaped reward. pace = score + deck + num_players - max_score, "
+             "normalised to [-1, +1]. Start with 0.01-0.05.",
+    )
+    parser.add_argument(
+        "--efficiency_lambda", type=float, default=0.0,
+        help="Weight for efficiency shaped reward. "
+             "efficiency = score / clues_used_or_lost, normalised to [0, +1]. "
+             "Start with 0.01-0.05.",
+    )
+
     # debug
     parser.add_argument("--do_eval", type=int, default=1)
     parser.add_argument("--wandb", type=str, default=1)
@@ -325,7 +338,19 @@ def train(args):
                 update_text_encoder = False
                 if num_update % args.update_freq_text_enc == 0:
                     update_text_encoder = True
-                loss = agent.loss(batch, args.aux_weight, stat)
+                loss = agent.loss(
+                    batch,
+                    args.aux_weight,
+                    stat,
+                    pace_lambda=args.pace_lambda,
+                    efficiency_lambda=args.efficiency_lambda,
+                    num_player=args.num_player,
+                    num_color=args.num_color,
+                    num_rank=args.num_rank,
+                    hand_size=args.hand_size,
+                    max_info=args.num_hint,
+                    max_life=3,  # standard Hanabi always starts with 3 life tokens
+                )
                 loss = loss.mean()
 
             with stopwatch.time("backward"):

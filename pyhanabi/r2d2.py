@@ -3,6 +3,7 @@ import json
 import torch.nn as nn
 from typing import Tuple, Dict
 from net import PublicLSTMNet, LSTMNet, MHANet, TextLSTMNet
+from hanabi_metrics import compute_metric_bonuses
 
 
 class R2D2Agent(torch.jit.ScriptModule):
@@ -310,12 +311,76 @@ class R2D2Agent(torch.jit.ScriptModule):
             stat["aux"].feed(avg_xent1)
         return pred_loss1
 
-    def loss(self, batch, aux_weight, stat):
+    def loss(
+        self,
+        batch,
+        aux_weight,
+        stat,
+        pace_lambda: float = 0.0,
+        efficiency_lambda: float = 0.0,
+        num_player: int = 2,
+        num_color: int = 5,
+        num_rank: int = 5,
+        hand_size: int = 5,
+        max_info: int = 8,
+        max_life: int = 3,
+    ):
+        """
+        Compute the R2D2 training loss with optional pace / efficiency reward shaping.
+
+        Pace and efficiency bonuses are computed from the canonical observation
+        tensor (batch.obs["priv_s"]) and added to the stored per-step reward
+        before the TD-error calculation.  This does not require any changes to
+        the C++ actor or the replay buffer.
+
+        Shaped reward at step t:
+          r_shaped[t] = r_env[t]
+                      + pace_lambda      * pace_bonus[t]
+                      + efficiency_lambda * eff_bonus[t]
+
+        where:
+          pace_bonus  ∈ [−1, +1]  (pace / num_players, clamped)
+          eff_bonus   ∈ [ 0, +1]  (simplified efficiency / 1.5, clamped)
+
+        See hanabi_metrics.py for full definitions of pace and efficiency.
+
+        Parameters
+        ----------
+        pace_lambda : float
+            Weight for the pace shaped reward.  Start with small values
+            (0.01–0.05); pace bonus is already normalised to [−1, +1].
+        efficiency_lambda : float
+            Weight for the efficiency shaped reward.  Same scale as pace_lambda.
+        num_player, num_color, num_rank, hand_size, max_info, max_life : int
+            Must match the game configuration used during training.
+        """
+        reward = batch.reward
+
+        # ── Pace / efficiency reward shaping ─────────────────────────────────
+        if pace_lambda > 0.0 or efficiency_lambda > 0.0:
+            # batch.obs["priv_s"]: [seq_len, batch, obs_dim] (may be on CPU)
+            priv_s = batch.obs["priv_s"].to(self.device)
+            pace_bonus, eff_bonus = compute_metric_bonuses(
+                priv_s,
+                num_player=num_player,
+                num_color=num_color,
+                num_rank=num_rank,
+                hand_size=hand_size,
+                max_info=max_info,
+                max_life=max_life,
+            )
+            reward = reward.to(self.device)
+            reward = reward + pace_lambda * pace_bonus + efficiency_lambda * eff_bonus
+
+            if stat is not None:
+                stat["pace_bonus"].feed(pace_bonus.mean().item())
+                stat["eff_bonus"].feed(eff_bonus.mean().item())
+
         err, lstm_o, _ = self.td_error(
             batch.obs,
             batch.h0,
             batch.action,
-            batch.reward,
+            reward,
             batch.bootstrap,
             batch.seq_len,
         )
